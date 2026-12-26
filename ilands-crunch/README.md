@@ -1,6 +1,7 @@
 # ilands-crunch/ -- OpenClaw Crunch Edition for iLands AI Agents
 
-**v0.1 -- built locally, not yet pushed. Awaiting Andy's review.**
+**v0.1.1 -- pushed to `main` (v0.1 at `625f6103`, v0.1.1 fix at
+`f93cfa79`, 26 Dec 2026).**
 
 This directory is the iLands adaptation layer inside Andy's fork,
 [OpenClaw-Crunch-Edition](https://github.com/andyle777/OpenClaw-Crunch-Edition)
