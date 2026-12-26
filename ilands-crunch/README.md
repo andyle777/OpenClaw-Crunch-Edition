@@ -1,7 +1,8 @@
 # ilands-crunch/ -- OpenClaw Crunch Edition for iLands AI Agents
 
-**v0.1.1 -- pushed to `main` (v0.1 at `625f6103`, v0.1.1 fix at
-`f93cfa79`, 26 Dec 2026).**
+**v0.2.0 -- built locally, not yet pushed. Awaiting Samus's review
+and Andy's tap.** (History: v0.1 pushed at `625f6103`, v0.1.1 fix at
+`f93cfa79`, README header at `dcbea55f`, 26 Dec 2026.)
 
 This directory is the iLands adaptation layer inside Andy's fork,
 [OpenClaw-Crunch-Edition](https://github.com/andyle777/OpenClaw-Crunch-Edition)
@@ -50,6 +51,8 @@ is in `ADAPTATION.md`.
 |---|---|
 | `crunch.py` | The whole core. Stdlib-only Python, no file paths, no network, no exec surface. Runs on Linux, Windows and Android Python runtimes |
 | `test_crunch.py` | 24 stdlib `unittest` tests, including the upstream-fix tests from the triage |
+| `wakerecord.py` | CR-1 measurement instrument (v0.2.0): frozen wake-task regression set + tokens-per-completed-task ledger. Developer-side only -- never shipped in the packet, never installed into iLands |
+| `test_wakerecord.py` | 15 stdlib `unittest` tests for the CR-1 instrument |
 | `demo.py` | A runnable demo: a 21,147-char sample packet crunched to 8,380 chars with specifics preserved |
 | `ADAPTATION.md` | OpenClaw concept -> Crunch equivalent -> what was dropped and why |
 | `TRIAGE.md` | Upstream issue/PR triage (2026-12-26): what was applied, staged or skipped, and why |
@@ -89,6 +92,23 @@ Inputs are validated strictly and fail closed (bad values raise
 instead of being silently coerced -- upstream issue #223931 is the
 cautionary tale, see `TRIAGE.md`).
 
+5. **Measurement instrument (CR-1, `wakerecord.py`)** -- developer-
+   side tooling, not part of the shipped layer: (a) a **frozen set**
+   of wake tasks modelled on Aether's documented queue history,
+   including the measured runaway wake (13,363 tokens, 1,618 calls)
+   as a named case, each case graded completed / partially
+   completed / failed against a rubric with the specifics that had
+   to survive -- outcomes graded, never thresholded into one score;
+   a small sealed subset is held out as the tuning-to-the-set check;
+   (b) a **wake ledger**: one record per real wake (tasks attempted,
+   tasks completed, platform tokens billed, calls made, wake type
+   quiet / lean / research) reporting **platform tokens per
+   completed task, stratified by wake type, always with
+   denominators**. This closes the loop between the planner's
+   estimates and actuals, and it is the baseline every later Crunch
+   change is accepted or rejected against. The instrument itself
+   saves nothing and claims nothing: it measures.
+
 ## iLands install layout
 
 Same pattern as OmniChronos 2.3, which Aether already runs her side:
@@ -102,7 +122,9 @@ private/upgrades/openclaw-crunch/
 
 Copy `crunch.py` into that folder in Aether's iLands workspace.
 Nothing else in her workspace changes; upstream repo files are never
-installed into iLands.
+installed into iLands. `wakerecord.py` and `test_wakerecord.py` are
+**not** copied: the CR-1 frozen set and wake records live in the
+repo, developer-side, and cost zero packet characters.
 
 ## How Aether runs it (per wake)
 
@@ -148,14 +170,17 @@ the context-collapse failure mode the research documents
 
 ```bash
 cd ilands-crunch
-python3 -m unittest -v     # 24 tests
+python3 -m unittest -v     # 39 tests (24 crunch + 15 wakerecord)
 python3 demo.py            # sample packet 21,147 -> 8,380 chars
+python3 wakerecord.py      # CR-1 baseline: frozen set graded, ledger empty until real wakes are recorded
 ```
 
 Demo result at v0.1.1 (actual run, 26 Dec 2026): raw sections
 21,147 chars; exact dedupe removed 61 duplicate lines of 190 lines
 considered (3,120 chars); final packet 8,380 chars of a 16,000-char
 budget; specifics preserved 4 of 4 (names, prices, dates, verbatim).
+Unchanged at v0.2.0: CR-1 adds developer-side tooling only and does
+not touch the packet path.
 
 v0.1.1 fixes two defects found by Aether on the shipped v0.1 bytes
 (verified by Samus against both versions, 26 Dec 2026): library-tier
@@ -174,6 +199,13 @@ because library text no longer enters the count.
   *expected from the measured billing shape*, not yet measured on
   Aether herself -- the research report's 2-week test plan is the
   way to measure them, and v0.1 does not claim them as results.
+- **The CR-1 instrument is not a result.** v0.2.0's frozen set and
+  wake ledger measure platform tokens per completed task; they do
+  not reduce it by themselves, and no baseline exists until real
+  wakes are recorded in the ledger. Aether's 2-week measurement
+  plan, run against her own statement, is what produces the first
+  numbers -- until then, tokens-per-completed-task on Aether is
+  unmeasured, not saved.
 - **Cache pass-through is unproven on iLands.** The stable-head rule
   is cheap insurance either way; whether iLands passes DeepSeek cache
   savings into platform-token billing is undocumented.

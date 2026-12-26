@@ -1,4 +1,4 @@
-"""OpenClaw Crunch Edition for iLands AI Agents -- v0.1.1
+"""OpenClaw Crunch Edition for iLands AI Agents -- v0.2.0
 
 Original implementation by Andy, Aether and Samus. Concepts adapted from
 the OpenClaw personal-agent framework (gateway, channels, skills,
@@ -21,7 +21,7 @@ import hashlib
 import re
 from dataclasses import dataclass, field
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"
 
 DEFAULT_BUDGET_CHARS = 16000   # target for the always-loaded packet
 HARD_CAP_CHARS = 30000         # iLands platform memory cap
