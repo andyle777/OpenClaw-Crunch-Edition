@@ -1,5 +1,5 @@
 """Frozen wake-task regression set + tokens-per-completed-task
-accounting for OpenClaw Crunch Edition (CR-1, v0.2.0).
+accounting for OpenClaw Crunch Edition (CR-1, v0.3.0).
 
 Developer-side tooling only. Nothing in this module is shipped in
 Aether's packet or carried into iLands: the frozen set and the wake
@@ -22,10 +22,14 @@ module is the baseline instrument:
       thresholded to a single pass/fail score.
   (b) a wake LEDGER: one record per real wake -- tasks attempted,
       tasks completed, platform tokens billed, model calls made,
-      wake type (quiet / lean / research) -- closing the loop
-      between plan_wake's estimates and actuals, and reporting
-      tokens per completed task stratified by wake type, always
-      with denominators.
+      wake type (quiet / lean / research / consolidation) --
+      closing the loop between plan_wake's estimates and actuals,
+      and reporting tokens per completed task stratified by wake
+      type, always with denominators. v0.3.0 adds the ledger's tail
+      (median and P90 next to the mean, P5a), consolidation as a
+      recordable wake type priced per inter-consolidation window
+      (P7), and a frozen failure-injection set for the planner's
+      fail-and-defer rule (P4).
 
 A small sealed subset of the frozen set is held out: excluded from
 normal runs, scored rarely and only on explicit request, never
@@ -45,9 +49,14 @@ from dataclasses import dataclass, field
 import crunch
 from crunch import Task
 
-__version__ = "0.2.0"
+__version__ = "0.3.0"
 
-WAKE_TYPES = ("quiet", "lean", "research")
+# "consolidation" (P7): the weekly consolidation session is a real
+# billed wake at the same 1x as a working wake -- there is no free
+# background compute on iLands -- so the ledger must be able to
+# record it before anyone can price it. See
+# WakeLedger.inter_consolidation_windows.
+WAKE_TYPES = ("quiet", "lean", "research", "consolidation")
 
 OUTCOME_COMPLETED = "completed"
 OUTCOME_PARTIAL = "partially_completed"
@@ -255,8 +264,152 @@ def frozen_set():
 
 
 # ---------------------------------------------------------------------
+# (a2) Failure-injection cases for the fail-and-defer rule (P4)
+# ---------------------------------------------------------------------
+#
+# The frozen set above grades plan_wake outcomes; it cannot inject
+# a failure, because grading never runs a step. These cases can:
+# each pairs a queue containing one auxiliary task with a step that
+# always raises, and the runner drives crunch.attempt_auxiliary
+# with it. They are frozen in the same sense as the set above --
+# fixed cases, changed only as a new version -- but they live
+# alongside it, not inside it, so the CR-1 baseline counts stay
+# comparable across versions.
+
+@dataclass
+class AuxFailureResult:
+    case_name: str
+    wake_type: str
+    attempts: int = 0            # times the failing step was called
+    deferred: bool = False       # aux task deferred after failure
+    warned: bool = False         # a warning names the aux task
+    within_budget: bool = False  # plan estimates <= wake budget
+    no_retry: bool = False       # a 2nd attempt call did not re-run
+
+    @property
+    def passed(self):
+        return (self.attempts == 1 and self.deferred and self.warned
+                and self.within_budget and self.no_retry)
+
+    def summary(self):
+        return (
+            "aux-failure case '%s' (%s): %s -- step attempted %d "
+            "time(s), deferred %s, warning names task %s, within "
+            "budget %s, no retry on second call %s"
+            % (self.case_name, self.wake_type,
+               "passed" if self.passed else "FAILED", self.attempts,
+               self.deferred, self.warned, self.within_budget,
+               self.no_retry))
+
+
+def aux_failure_cases():
+    """One injected failure per auxiliary kind, each in a queue
+    whose ordinary work must still be planned normally."""
+    return [
+        FrozenCase(
+            "aux-consolidation-step-fails", "lean",
+            tasks=[Task("reply to Mara", "thread-mara",
+                        estimated_calls=6, kind="reply"),
+                   Task("consolidate memory", "memory",
+                        estimated_calls=8, kind="consolidation")],
+            note="P4 injection: the consolidation step raises; it "
+                 "must be attempted once and deferred, the reply "
+                 "unaffected."),
+        FrozenCase(
+            "aux-library-fetch-fails", "quiet",
+            tasks=[Task("fetch lessons node", "library:lessons",
+                        estimated_calls=3, kind="library_fetch"),
+                   Task("answer one client ping", "thread-lisa",
+                        estimated_calls=2, kind="reply")],
+            note="P4 injection: the library fetch raises; one "
+                 "attempt, deferred with a warning."),
+        FrozenCase(
+            "aux-staged-edit-fails", "research",
+            tasks=[Task("price-check three suppliers", "web",
+                        estimated_calls=20),
+                   Task("stage packet edit", "memory",
+                        estimated_calls=5, kind="staged_edit")],
+            note="P4 injection: the staged edit raises mid-wake; "
+                 "the research task is already planned and the "
+                 "wake total must stay within budget."),
+    ]
+
+
+def run_aux_failure_cases(cases,
+                          max_calls=crunch.DEFAULT_MAX_CALLS_PER_WAKE,
+                          max_tasks=crunch.DEFAULT_MAX_TASKS_PER_WAKE):
+    """Drive each injection case: plan the queue, run the case's
+    auxiliary task through crunch.attempt_auxiliary with a step
+    that always raises, then call attempt_auxiliary a second time
+    to prove the step is not re-run inside the same wake."""
+    results = []
+    for case in cases:
+        aux = [t for t in case.tasks if crunch.is_auxiliary(t)]
+        if len(aux) != 1:
+            raise ValueError(
+                "aux failure case '%s' must contain exactly one "
+                "auxiliary task, got %d" % (case.name, len(aux)))
+        task = aux[0]
+        plan = crunch.plan_wake(list(case.tasks), max_calls=max_calls,
+                                max_tasks=max_tasks)
+        calls = {"n": 0}
+
+        def failing_step():
+            calls["n"] += 1
+            raise RuntimeError("injected failure for case '%s'"
+                               % case.name)
+
+        first = crunch.attempt_auxiliary(plan, task, failing_step)
+        second = crunch.attempt_auxiliary(plan, task, failing_step)
+        results.append(AuxFailureResult(
+            case_name=case.name, wake_type=case.wake_type,
+            attempts=calls["n"],
+            deferred=(not first) and task in plan.deferred,
+            warned=any(task.name in w for w in plan.warnings),
+            within_budget=plan.total_estimated_calls <= plan.max_calls,
+            no_retry=(not second) and calls["n"] == 1))
+    return results
+
+
+def aux_failure_summary(results):
+    """The P4 proving-test report shape: wakes within budget over
+    injected cases, denominator = injected failure cases."""
+    passed = sum(1 for r in results if r.passed)
+    within = sum(1 for r in results if r.within_budget)
+    lines = [
+        "aux failure injection: %d of %d cases passed; %d of %d "
+        "wakes within budget (denominator: %d injected failure cases)"
+        % (passed, len(results), within, len(results), len(results))]
+    for r in results:
+        lines.append("  " + r.summary())
+    return "\n".join(lines)
+
+
+# ---------------------------------------------------------------------
 # (b) The wake ledger: estimates vs actuals
 # ---------------------------------------------------------------------
+
+def _median(values):
+    """Median of a non-empty list of numbers."""
+    ordered = sorted(values)
+    n = len(ordered)
+    mid = n // 2
+    if n % 2:
+        return float(ordered[mid])
+    return (ordered[mid - 1] + ordered[mid]) / 2.0
+
+
+def _percentile(values, pct):
+    """Nearest-rank percentile of a non-empty list: the smallest
+    value at or above pct percent of the distribution. Nearest-rank
+    is stated, not hidden, because with the small wake counts this
+    ledger sees, the interpolation choice would otherwise be an
+    invisible assumption."""
+    ordered = sorted(values)
+    rank = -(-pct * len(ordered) // 100)  # ceil(pct/100 * n)
+    rank = max(1, min(rank, len(ordered)))
+    return float(ordered[rank - 1])
+
 
 @dataclass
 class WakeRecord:
@@ -319,28 +472,122 @@ class WakeLedger:
             return None
         return toks / float(done)
 
+    def per_wake_rates(self, wake_type=None):
+        """Per-wake tokens per completed task, one value per wake
+        that completed at least one task. A wake that completed
+        nothing has no per-wake rate (its tokens still count in
+        the mean, whose denominator is tasks, not wakes); it is
+        excluded here and the exclusion is reported by rate_stats'
+        denominators."""
+        return [r.platform_tokens / float(r.tasks_completed)
+                for r in self.records
+                if r.tasks_completed > 0
+                and (wake_type is None or r.wake_type == wake_type)]
+
+    def rate_stats(self, wake_type=None):
+        """(mean, median, p90, n_rates, n_wakes) for one wake type
+        or all wakes. Mean is total tokens / total tasks completed
+        (the ledger's headline rate); median and P90 are over the
+        per-wake rates (P5a: the tail is where the runaway wakes
+        live, and a mean alone hides them). Median/P90 are None
+        when no wake completed a task."""
+        rates = self.per_wake_rates(wake_type)
+        _toks, _done, _tried, wakes = self.totals(wake_type)
+        mean = self.tokens_per_completed_task(wake_type)
+        if not rates:
+            return mean, None, None, 0, wakes
+        return (mean, _median(rates), _percentile(rates, 90),
+                len(rates), wakes)
+
+    def _rate_line(self, label, wake_type):
+        toks, done, tried, wakes = self.totals(wake_type)
+        rate = self.tokens_per_completed_task(wake_type)
+        rate_text = ("%.1f" % rate) if rate is not None else "n/a"
+        line = (
+            "%s: %s platform tokens per completed task "
+            "(%d tokens billed / %d tasks completed of %d "
+            "attempted, %d wakes)"
+            % (label, rate_text, toks, done, tried, wakes))
+        _mean, median, p90, n_rates, _w = self.rate_stats(wake_type)
+        if median is None:
+            line += ("; median n/a, P90 n/a (no wake completed a "
+                     "task)")
+        else:
+            line += (
+                "; median %.1f, P90 %.1f (per-wake rates over %d "
+                "of %d wakes with >= 1 completed task)"
+                % (median, p90, n_rates, wakes))
+        if wakes < 10:
+            line += ("; descriptive only: fewer than 10 wakes "
+                     "recorded for this type")
+        return line
+
     def summary(self):
         lines = []
         for wake_type in WAKE_TYPES:
-            toks, done, tried, wakes = self.totals(wake_type)
+            _t, _d, _a, wakes = self.totals(wake_type)
             if wakes == 0:
                 continue
-            rate = self.tokens_per_completed_task(wake_type)
-            rate_text = ("%.1f" % rate) if rate is not None else "n/a"
-            lines.append(
-                "%s: %s platform tokens per completed task "
-                "(%d tokens billed / %d tasks completed of %d "
-                "attempted, %d wakes)"
-                % (wake_type, rate_text, toks, done, tried, wakes))
-        toks, done, tried, wakes = self.totals()
+            lines.append(self._rate_line(wake_type, wake_type))
+        _t, _d, _a, wakes = self.totals()
         if wakes:
-            rate = self.tokens_per_completed_task()
+            lines.append(self._rate_line("all", None))
+        return "\n".join(lines)
+
+    def inter_consolidation_windows(self):
+        """Split the records (in ledger order) into
+        inter-consolidation windows (P7). A closed window is a run
+        of ordinary wakes closed by one consolidation wake; any
+        records after the last consolidation wake form the current
+        open window. Returns a list of dicts, one per window:
+        consolidation_tokens (tokens billed by the closing
+        consolidation wake, 0 for the open window), platform_tokens
+        (all tokens in the window, consolidation included),
+        tasks_completed, tasks_attempted, wakes, closed."""
+        windows = []
+        cur = {"consolidation_tokens": 0, "platform_tokens": 0,
+               "tasks_completed": 0, "tasks_attempted": 0,
+               "wakes": 0, "closed": False}
+        for r in self.records:
+            cur["platform_tokens"] += r.platform_tokens
+            cur["tasks_completed"] += r.tasks_completed
+            cur["tasks_attempted"] += r.tasks_attempted
+            cur["wakes"] += 1
+            if r.wake_type == "consolidation":
+                cur["consolidation_tokens"] = r.platform_tokens
+                cur["closed"] = True
+                windows.append(cur)
+                cur = {"consolidation_tokens": 0, "platform_tokens": 0,
+                       "tasks_completed": 0, "tasks_attempted": 0,
+                       "wakes": 0, "closed": False}
+        if cur["wakes"]:
+            windows.append(cur)
+        return windows
+
+    def consolidation_summary(self):
+        """Per-window consolidation pricing (P7): what each
+        inter-consolidation window's consolidation cost, and the
+        window's tokens per completed task with that cost inside
+        the numerator -- the investment and the return in the same
+        numbers. Empty string when no consolidation wake has been
+        recorded."""
+        if not any(r.wake_type == "consolidation"
+                   for r in self.records):
+            return ""
+        lines = []
+        for i, w in enumerate(self.inter_consolidation_windows(), 1):
+            done = w["tasks_completed"]
+            rate = (w["platform_tokens"] / float(done)) if done else None
             rate_text = ("%.1f" % rate) if rate is not None else "n/a"
             lines.append(
-                "all: %s platform tokens per completed task "
-                "(%d tokens billed / %d tasks completed of %d "
+                "window %d (%s): consolidation %d tokens of %d "
+                "total billed; %s platform tokens per completed "
+                "task (%d tokens billed / %d tasks completed of %d "
                 "attempted, %d wakes)"
-                % (rate_text, toks, done, tried, wakes))
+                % (i, "closed" if w["closed"] else "open",
+                   w["consolidation_tokens"], w["platform_tokens"],
+                   rate_text, w["platform_tokens"], done,
+                   w["tasks_attempted"], w["wakes"]))
         return "\n".join(lines)
 
 
@@ -369,6 +616,11 @@ def baseline_summary(case_results, ledger):
     else:
         lines.append("  no wakes recorded yet -- baseline tokens per "
                      "completed task await the first recorded wakes")
+    windows = ledger.consolidation_summary()
+    if windows:
+        lines.append("consolidation windows (P7):")
+        for line in windows.splitlines():
+            lines.append("  " + line)
     return "\n".join(lines)
 
 

@@ -1,8 +1,9 @@
 # ilands-crunch/ -- OpenClaw Crunch Edition for iLands AI Agents
 
-**v0.2.0 -- built locally, not yet pushed. Awaiting Samus's review
+**v0.3.0 -- built locally, not yet pushed. Awaiting Samus's review
 and Andy's tap.** (History: v0.1 pushed at `625f6103`, v0.1.1 fix at
-`f93cfa79`, README header at `dcbea55f`, 26 Dec 2026.)
+`f93cfa79`, README header at `dcbea55f`, v0.2.0 (CR-1 instrument) at
+`de6a0cde`, 26 Dec 2026.)
 
 This directory is the iLands adaptation layer inside Andy's fork,
 [OpenClaw-Crunch-Edition](https://github.com/andyle777/OpenClaw-Crunch-Edition)
@@ -50,9 +51,9 @@ is in `ADAPTATION.md`.
 | File | What it does |
 |---|---|
 | `crunch.py` | The whole core. Stdlib-only Python, no file paths, no network, no exec surface. Runs on Linux, Windows and Android Python runtimes |
-| `test_crunch.py` | 24 stdlib `unittest` tests, including the upstream-fix tests from the triage |
-| `wakerecord.py` | CR-1 measurement instrument (v0.2.0): frozen wake-task regression set + tokens-per-completed-task ledger. Developer-side only -- never shipped in the packet, never installed into iLands |
-| `test_wakerecord.py` | 15 stdlib `unittest` tests for the CR-1 instrument |
+| `test_crunch.py` | 35 stdlib `unittest` tests, including the upstream-fix tests from the triage |
+| `wakerecord.py` | CR-1 measurement instrument (v0.3.0): frozen wake-task regression set + tokens-per-completed-task ledger with median/P90 tail reporting, consolidation wake pricing, and the P4 failure-injection set. Developer-side only -- never shipped in the packet, never installed into iLands |
+| `test_wakerecord.py` | 26 stdlib `unittest` tests for the CR-1 instrument |
 | `demo.py` | A runnable demo: a 21,147-char sample packet crunched to 8,380 chars with specifics preserved |
 | `ADAPTATION.md` | OpenClaw concept -> Crunch equivalent -> what was dropped and why |
 | `TRIAGE.md` | Upstream issue/PR triage (2026-12-26): what was applied, staged or skipped, and why |
@@ -81,12 +82,21 @@ is in `ADAPTATION.md`.
    a later wake, never squeezed in and never silently dropped.
    A single task that exceeds the budget alone is deferred with a
    warning. Broadcast, paid-ad, moment-post and tap-card kinds are
-   dropped by rule.
+   dropped by rule. **Fail-and-defer (P4, v0.3.0)**: an auxiliary
+   pass -- a consolidation step, a library fetch, a staged edit --
+   gets exactly one attempt per wake via `attempt_auxiliary(...)`;
+   on failure it is deferred with a warning, never retried inside
+   the same wake, so a failing auxiliary pass cannot become a
+   retry storm inside a billed wake (upstream PR #233035 documents
+   the shape: 18 requests to a rate-limited model in one turn).
 4. **Terse mode** -- trims routine replies to a word budget
    (default 120 words) at sentence boundaries, removes tool-use
    narration, and strips DeepSeek tool-call markup so it can never
-   reach a client. **Deliverables are exempt**: for paid work, length
-   is often the value.
+   reach a client. The strip covers the ASCII shapes and, since
+   v0.3.0 (P1), DeepSeek's documented native formats -- the DSML
+   blocks of V3.2/V4-class models and the V3 special-token blocks.
+   **Deliverables are exempt**: for paid work, length is often the
+   value.
 
 Inputs are validated strictly and fail closed (bad values raise
 instead of being silently coerced -- upstream issue #223931 is the
@@ -102,12 +112,21 @@ cautionary tale, see `TRIAGE.md`).
    a small sealed subset is held out as the tuning-to-the-set check;
    (b) a **wake ledger**: one record per real wake (tasks attempted,
    tasks completed, platform tokens billed, calls made, wake type
-   quiet / lean / research) reporting **platform tokens per
-   completed task, stratified by wake type, always with
-   denominators**. This closes the loop between the planner's
-   estimates and actuals, and it is the baseline every later Crunch
-   change is accepted or rejected against. The instrument itself
-   saves nothing and claims nothing: it measures.
+   quiet / lean / research / consolidation) reporting **platform
+   tokens per completed task, stratified by wake type, always with
+   denominators**. Since v0.3.0 the summary also reports the
+   **median and P90** of per-wake rates next to the mean (P5a --
+   the tail is where the runaway wakes live, and a mean alone hides
+   them; a type with fewer than 10 recorded wakes is flagged
+   descriptive-only), **consolidation wakes are priced per
+   inter-consolidation window** (P7 -- consolidation bills at the
+   same 1x as working wakes, so its cost and the window's rate are
+   reported together), and a small **frozen failure-injection set**
+   proves the planner's fail-and-defer rule (P4). This closes the
+   loop between the planner's estimates and actuals, and it is the
+   baseline every later Crunch change is accepted or rejected
+   against. The instrument itself saves nothing and claims
+   nothing: it measures.
 
 ## iLands install layout
 
@@ -136,7 +155,11 @@ repo, developer-side, and cost zero packet characters.
    `dedupe_sections(...)` only in a consolidation session (below),
    and `build_packet(...)` at wake start. Follow a pointer only when
    the current task actually needs that library section.
-4. **Work** the plan in one pass. Open each item once.
+4. **Work** the plan in one pass. Open each item once. Auxiliary
+   steps (a consolidation step, a library fetch, a staged edit)
+   run through `attempt_auxiliary(...)`: one attempt, and on
+   failure they are deferred to the next wake with a warning --
+   never retried inside the same wake.
 5. **Reply** through `trim_terse(...)` for routine messages;
    deliverables go out untrimmed.
 6. **Close.** State edits are appended at the packet's end, batched,
@@ -170,7 +193,7 @@ the context-collapse failure mode the research documents
 
 ```bash
 cd ilands-crunch
-python3 -m unittest -v     # 39 tests (24 crunch + 15 wakerecord)
+python3 -m unittest -v     # 61 tests (35 crunch + 26 wakerecord)
 python3 demo.py            # sample packet 21,147 -> 8,380 chars
 python3 wakerecord.py      # CR-1 baseline: frozen set graded, ledger empty until real wakes are recorded
 ```
@@ -190,6 +213,43 @@ so the fact was in neither), and a same-target task in the wake
 planner is now deferred with a warning instead of being silently
 discarded as "merged". The dedupe denominator moved 191 -> 190
 because library text no longer enters the count.
+
+v0.3.0 (built locally, 26 Dec 2026) implements the four RECOMMEND
+proposals of the Crunch improvement research of the same day, and
+leaves the demo numbers unchanged (CR-1's additions are
+developer-side; P1 and P4 do not touch the packet path or the
+demo's plan):
+
+- **P1 -- the markup strip now covers DeepSeek's documented native
+  formats.** Aether's v0.1 review flagged the strip as "matches
+  XML-shaped tags... untested against what Flash actually emits".
+  That flag is now settled from DeepSeek's documented formats:
+  V3.2/V4-class models emit `<｜DSML｜function_calls>` blocks
+  (fullwidth-bar DSML tokens, per DeepSeek-V3.2's own encoding
+  file) and V3/V3.1 emit `<｜tool▁call▁begin｜>` special-token
+  blocks -- neither shape is ASCII, and the shipped v0.1--v0.2
+  regex matched neither. The receipt is 4 format-verbatim unit
+  tests (DSML block, DSML invoke, V3 special-token block, bare
+  `<function_calls>`, plus the pre-existing ASCII `<tool_call>`
+  test), all passing. **Still outstanding: a test against a real
+  leaked reply captured on iLands.** If Aether ever captures one,
+  her receipt outranks the documentation and the samples are
+  re-pinned against it; a fourth, undocumented shape would only
+  show up that way.
+- **P4 -- fail-and-defer for auxiliary passes**, codified in the
+  planner's rules and enforced by `attempt_auxiliary(...)`: one
+  attempt per wake, then defer with a warning. Proven by a frozen
+  failure-injection set (one injected failure per auxiliary kind):
+  3 of 3 cases passed, 3 of 3 wakes within budget.
+- **P5a -- ledger tail reporting**: median and P90 of per-wake
+  tokens-per-completed-task next to the mean, hand-computed in
+  tests; wake types under 10 recorded wakes flagged
+  descriptive-only.
+- **P7 -- consolidation is a wake type** (`WAKE_TYPES` gains
+  `"consolidation"`) and the baseline report prices it per
+  inter-consolidation window: consolidation tokens of window total,
+  and the window's tokens per completed task with the
+  consolidation cost inside the numerator.
 
 ## Honest limits
 
@@ -215,6 +275,12 @@ because library text no longer enters the count.
 - **The wake planner trusts its estimates.** A task estimated at
   5 calls that takes 50 will still burn; the budget is a planning
   discipline, not a platform-side kill switch.
+- **The markup strip is pinned to documentation, not to a field
+  receipt.** P1 covers every DeepSeek tool-call format DeepSeek
+  documents (DSML, V3 special tokens, the ASCII shapes), with
+  verbatim tests; a real leaked reply captured on iLands has not
+  yet been tested against it, and would outrank the documentation
+  if one is ever captured.
 - **Upstream presence is mostly unverified.** See `TRIAGE.md`: of
   the staged patches, none was verified line-by-line in fork files
   in this pass.

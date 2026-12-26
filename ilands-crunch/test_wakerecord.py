@@ -7,8 +7,10 @@ import unittest
 
 import crunch
 from crunch import Task
-from wakerecord import (FrozenCase, WakeLedger, WakeRecord,
-                        baseline_summary, frozen_set, grade_case,
+from wakerecord import (WAKE_TYPES, FrozenCase, WakeLedger,
+                        WakeRecord, aux_failure_cases,
+                        aux_failure_summary, baseline_summary,
+                        frozen_set, grade_case, run_aux_failure_cases,
                         run_frozen_set)
 
 
@@ -162,6 +164,147 @@ class TestBaselineSummary(unittest.TestCase):
         results = run_frozen_set(frozen_set())
         text = baseline_summary(results, WakeLedger())
         self.assertIn("no wakes recorded yet", text)
+
+
+class TestLedgerTail(unittest.TestCase):
+    """P5a: median and P90 next to the mean in ledger summaries,
+    hand-computed against known distributions."""
+
+    def test_median_and_p90_hand_computed(self):
+        # Per-wake lean rates: 10, 20, 30, 40, 1000 tokens per
+        # completed task. Median 30, nearest-rank P90 1000, mean
+        # (10+20+30+40+1000)/5 = 220. The mean alone would hide
+        # both the typical wake and the runaway.
+        led = WakeLedger()
+        for toks in (10, 20, 30, 40, 1000):
+            led.add(WakeRecord("lean", 1, 1, toks, 5))
+        mean, median, p90, n_rates, wakes = led.rate_stats("lean")
+        self.assertEqual(mean, 220.0)
+        self.assertEqual(median, 30.0)
+        self.assertEqual(p90, 1000.0)
+        self.assertEqual((n_rates, wakes), (5, 5))
+        self.assertIn("median 30.0, P90 1000.0", led.summary())
+
+    def test_rates_exclude_wakes_with_no_completions(self):
+        # A zero-completion wake has no per-wake rate, but its
+        # tokens still count in the mean's numerator.
+        led = WakeLedger()
+        led.add(WakeRecord("lean", 2, 0, 50, 10))
+        led.add(WakeRecord("lean", 2, 2, 100, 10))
+        self.assertEqual(led.per_wake_rates("lean"), [50.0])
+        mean, median, p90, n_rates, wakes = led.rate_stats("lean")
+        self.assertEqual(mean, 75.0)   # 150 tokens / 2 completed
+        self.assertEqual((median, p90), (50.0, 50.0))
+        self.assertEqual((n_rates, wakes), (1, 2))
+        self.assertIn("over 1 of 2 wakes", led.summary())
+
+    def test_no_completions_reports_tail_as_na(self):
+        led = WakeLedger()
+        led.add(WakeRecord("quiet", 1, 0, 10, 3))
+        self.assertIn("median n/a, P90 n/a", led.summary())
+
+    def test_descriptive_only_flag_under_ten_wakes(self):
+        led = WakeLedger()
+        led.add(WakeRecord("lean", 1, 1, 57, 18))
+        self.assertIn("descriptive only", led.summary())
+        big = WakeLedger()
+        for _i in range(10):
+            big.add(WakeRecord("quiet", 1, 1, 9, 2))
+        quiet_line = [ln for ln in big.summary().splitlines()
+                      if ln.startswith("quiet:")][0]
+        self.assertNotIn("descriptive only", quiet_line)
+
+
+class TestConsolidationWakeType(unittest.TestCase):
+    """P7: consolidation is a recordable wake type, priced per
+    inter-consolidation window in the baseline report."""
+
+    def _ledger(self):
+        led = WakeLedger()
+        led.add(WakeRecord("lean", 2, 2, 57, 18))
+        led.add(WakeRecord("lean", 2, 2, 63, 20))
+        led.add(WakeRecord("consolidation", 0, 0, 40, 12))
+        led.add(WakeRecord("research", 2, 1, 324, 40))
+        led.add(WakeRecord("consolidation", 0, 0, 50, 12))
+        return led
+
+    def test_consolidation_is_a_valid_wake_type(self):
+        self.assertIn("consolidation", WAKE_TYPES)
+        rec = WakeRecord("consolidation", 0, 0, 40, 12)
+        self.assertEqual(rec.platform_tokens, 40)
+
+    def test_windows_priced_hand_computed(self):
+        windows = self._ledger().inter_consolidation_windows()
+        self.assertEqual(len(windows), 2)
+        w1, w2 = windows
+        # Window 1: 57 + 63 + 40 consolidation = 160 tokens,
+        # 4 tasks completed of 4 attempted, 3 wakes.
+        self.assertEqual(w1["consolidation_tokens"], 40)
+        self.assertEqual(w1["platform_tokens"], 160)
+        self.assertEqual(w1["tasks_completed"], 4)
+        self.assertTrue(w1["closed"])
+        # Window 2: 324 + 50 consolidation = 374 tokens, 1 of 2.
+        self.assertEqual(w2["consolidation_tokens"], 50)
+        self.assertEqual(w2["platform_tokens"], 374)
+        self.assertEqual(w2["tasks_completed"], 1)
+
+    def test_open_window_after_last_consolidation(self):
+        led = self._ledger()
+        led.add(WakeRecord("lean", 1, 1, 57, 18))
+        windows = led.inter_consolidation_windows()
+        self.assertEqual(len(windows), 3)
+        self.assertFalse(windows[2]["closed"])
+        self.assertEqual(windows[2]["consolidation_tokens"], 0)
+
+    def test_baseline_reports_windows_with_rates(self):
+        results = run_frozen_set(frozen_set())
+        text = baseline_summary(results, self._ledger())
+        self.assertIn("consolidation windows (P7):", text)
+        self.assertIn("window 1 (closed): consolidation 40 tokens "
+                      "of 160 total billed", text)
+        self.assertIn("40.0 platform tokens per completed task",
+                      text)   # 160 / 4
+        self.assertIn("window 2 (closed): consolidation 50 tokens "
+                      "of 374 total billed", text)
+        self.assertIn("374.0 platform tokens per completed task",
+                      text)   # 374 / 1
+
+    def test_no_consolidation_no_windows_section(self):
+        led = WakeLedger()
+        led.add(WakeRecord("lean", 2, 2, 57, 18))
+        self.assertEqual(led.consolidation_summary(), "")
+        results = run_frozen_set(frozen_set())
+        self.assertNotIn("consolidation windows",
+                         baseline_summary(results, led))
+
+
+class TestAuxFailureInjection(unittest.TestCase):
+    """P4's proving test: failure-injection cases for the
+    fail-and-defer rule, reported as cases passed and wakes within
+    budget over injected cases."""
+
+    def test_cases_cover_each_auxiliary_kind(self):
+        kinds = set()
+        for case in aux_failure_cases():
+            for t in case.tasks:
+                if crunch.is_auxiliary(t):
+                    kinds.add(t.kind)
+        self.assertEqual(kinds, set(crunch.AUXILIARY_KINDS))
+
+    def test_all_injected_cases_pass(self):
+        results = run_aux_failure_cases(aux_failure_cases())
+        self.assertEqual(len(results), 3)
+        for r in results:
+            self.assertTrue(r.passed, r.summary())
+            self.assertEqual(r.attempts, 1)
+            self.assertTrue(r.deferred)
+            self.assertTrue(r.warned)
+            self.assertTrue(r.within_budget)
+            self.assertTrue(r.no_retry)
+        text = aux_failure_summary(results)
+        self.assertIn("3 of 3 cases passed", text)
+        self.assertIn("3 of 3 wakes within budget", text)
+        self.assertIn("denominator: 3 injected failure cases", text)
 
 
 if __name__ == "__main__":

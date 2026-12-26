@@ -5,7 +5,8 @@ Run:  python3 -m unittest -v
 import unittest
 
 import crunch
-from crunch import (Section, Task, build_packet, dedupe_sections,
+from crunch import (AUXILIARY_KINDS, Section, Task, attempt_auxiliary,
+                    build_packet, dedupe_sections, is_auxiliary,
                     plan_wake, trim_terse)
 
 
@@ -228,6 +229,168 @@ class TestUpstreamFixes(unittest.TestCase):
         for banned in ("eval(", "exec(", "subprocess", "os.system",
                        "__import__"):
             self.assertNotIn(banned, src)
+
+
+class TestDeepSeekNativeMarkup(unittest.TestCase):
+    """P1: the markup strip covers DeepSeek's documented native
+    tool-call formats, not just the ASCII shapes. One verbatim-format
+    sample per format family -- DSML block, V3 special-token block,
+    bare <function_calls> block, ASCII <tool_call> block (the last
+    also covered in TestUpstreamFixes) -- target 4 of 4 families.
+    The native tokens are written as \\u escapes so the codepoints
+    are exact: \\uff5c is the fullwidth bar, \\u2581 the block
+    separator inside the V3 token names."""
+
+    BAR = "\uff5c"   # fullwidth vertical line, DeepSeek token bar
+    BLK = "\u2581"   # lower one eighth block, V3 token separator
+
+    def test_dsml_block_stripped_verbatim(self):
+        # The V3.2/V4-class shape, per DeepSeek's own encoding file:
+        # a function_calls block holding an invoke with a parameter.
+        block = (
+            "<{b}DSML{b}function_calls>"
+            "<{b}DSML{b}invoke name=\"send_message\">"
+            "<{b}DSML{b}parameter name=\"text\" string=\"true\">"
+            "hello</{b}DSML{b}parameter>"
+            "</{b}DSML{b}invoke>"
+            "</{b}DSML{b}function_calls>").format(b=self.BAR)
+        text = "Your order is ready. " + block + " It is filed."
+        res = trim_terse(text, max_words=120)
+        self.assertEqual(res.markup_removed, 1)
+        self.assertNotIn("DSML", res.text)
+        self.assertNotIn("send_message", res.text)
+        self.assertIn("Your order is ready.", res.text)
+        self.assertIn("It is filed.", res.text)
+
+    def test_dsml_standalone_invoke_stripped(self):
+        # An invoke body that leaks without its function_calls
+        # wrapper is still markup, and still stripped.
+        block = ("<{b}DSML{b}invoke name=\"get_weather\">"
+                 "x</{b}DSML{b}invoke>").format(b=self.BAR)
+        res = trim_terse("Done. " + block + " Shipped.",
+                         max_words=120)
+        self.assertEqual(res.markup_removed, 1)
+        self.assertNotIn("get_weather", res.text)
+        self.assertIn("Shipped.", res.text)
+
+    def test_v3_special_token_block_stripped_verbatim(self):
+        # The V3/V3.1 shape: begin token, function name between sep
+        # tokens, arguments, end token. No ASCII tag anywhere.
+        block = (
+            "<{b}tool{k}call{k}begin{b}>function<{b}tool{k}sep{b}>"
+            "send_message<{b}tool{k}sep{b}>{{\"text\": \"hi\"}}"
+            "<{b}tool{k}call{k}end{b}>").format(b=self.BAR, k=self.BLK)
+        text = "All set. " + block + " Anything else?"
+        res = trim_terse(text, max_words=120)
+        self.assertEqual(res.markup_removed, 1)
+        self.assertNotIn("send_message", res.text)
+        self.assertIn("All set.", res.text)
+        self.assertIn("Anything else?", res.text)
+
+    def test_bare_function_calls_block_stripped_verbatim(self):
+        text = ("Ready. <function_calls>"
+                "<invoke name=\"send\"/></function_calls> Go.")
+        res = trim_terse(text, max_words=120)
+        self.assertEqual(res.markup_removed, 1)
+        self.assertNotIn("invoke", res.text)
+        self.assertIn("Ready.", res.text)
+
+    def test_all_four_families_strip_in_one_reply(self):
+        # The report's proving test stated as one count: samples
+        # stripped / samples tested, target 4 of 4 families.
+        dsml = ("<{b}DSML{b}function_calls>"
+                "</{b}DSML{b}function_calls>").format(b=self.BAR)
+        v3 = ("<{b}tool{k}call{k}begin{b}>x"
+              "<{b}tool{k}call{k}end{b}>").format(b=self.BAR,
+                                                  k=self.BLK)
+        samples = [dsml, v3,
+                   "<function_calls>x</function_calls>",
+                   "<tool_call>x</tool_call>"]
+        stripped = 0
+        for sample in samples:
+            res = trim_terse("Answer first. " + sample + " Done.",
+                             max_words=120)
+            if res.markup_removed == 1 and "x" not in res.text:
+                stripped += 1
+        self.assertEqual(stripped, 4)  # 4 of 4 families
+
+    def test_ordinary_prose_mentioning_formats_untouched(self):
+        # Prose ABOUT the formats is not markup: no token-shaped
+        # block, no strip, text byte-identical.
+        text = ("The DSML format and the function_calls counter are "
+                "documented, and a tool call is one token.")
+        res = trim_terse(text, max_words=120)
+        self.assertEqual(res.markup_removed, 0)
+        self.assertEqual(res.text, text)
+
+
+class TestFailAndDefer(unittest.TestCase):
+    """P4: auxiliary passes get exactly one attempt per wake; on
+    failure they are deferred with a warning, never retried inside
+    the same wake (upstream PR #233035 is the failure shape)."""
+
+    def _plan_with_aux(self):
+        tasks = [Task("reply to Mara", "thread-mara",
+                      estimated_calls=6, kind="reply"),
+                 Task("consolidate memory", "memory",
+                      estimated_calls=8, kind="consolidation")]
+        return plan_wake(tasks, max_calls=30, max_tasks=3), tasks[1]
+
+    def test_auxiliary_kinds_classified(self):
+        for kind in AUXILIARY_KINDS:
+            self.assertTrue(is_auxiliary(Task("t", "x", kind=kind)))
+        self.assertFalse(is_auxiliary(Task("t", "x", kind="work")))
+        self.assertFalse(is_auxiliary(Task("t", "x", kind="reply")))
+
+    def test_failure_defers_with_warning_after_one_attempt(self):
+        plan, aux = self._plan_with_aux()
+        calls = []
+
+        def failing():
+            calls.append(1)
+            raise RuntimeError("model rate-limited")
+
+        self.assertFalse(attempt_auxiliary(plan, aux, failing))
+        self.assertEqual(len(calls), 1)          # exactly one attempt
+        self.assertIn(aux, plan.deferred)        # deferred, not lost
+        self.assertTrue(any(aux.name in w for w in plan.warnings))
+        self.assertEqual(plan.aux_attempts[aux.name], "deferred")
+        # The failed attempt was already inside the planned budget.
+        self.assertLessEqual(plan.total_estimated_calls,
+                             plan.max_calls)
+
+    def test_second_attempt_never_reruns_the_step(self):
+        plan, aux = self._plan_with_aux()
+        calls = []
+
+        def failing():
+            calls.append(1)
+            raise RuntimeError("still limited")
+
+        self.assertFalse(attempt_auxiliary(plan, aux, failing))
+        self.assertFalse(attempt_auxiliary(plan, aux, failing))
+        self.assertEqual(len(calls), 1)  # no retry inside the wake
+
+    def test_success_recorded_and_not_rerun(self):
+        plan, aux = self._plan_with_aux()
+        calls = []
+
+        def ok():
+            calls.append(1)
+
+        self.assertTrue(attempt_auxiliary(plan, aux, ok))
+        self.assertTrue(attempt_auxiliary(plan, aux, ok))
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(plan.aux_attempts[aux.name], "succeeded")
+        self.assertNotIn(aux, plan.deferred)
+
+    def test_rule_applies_to_auxiliary_kinds_only(self):
+        plan, _aux = self._plan_with_aux()
+        work = Task("real work", "thread-1", estimated_calls=5)
+        with self.assertRaises(ValueError):
+            attempt_auxiliary(plan, work, lambda: None)
+        with self.assertRaises(ValueError):
+            attempt_auxiliary(plan, _aux, "not callable")
 
 
 if __name__ == "__main__":

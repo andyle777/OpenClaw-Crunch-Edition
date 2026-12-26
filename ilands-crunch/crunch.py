@@ -1,4 +1,4 @@
-"""OpenClaw Crunch Edition for iLands AI Agents -- v0.2.0
+"""OpenClaw Crunch Edition for iLands AI Agents -- v0.3.0
 
 Original implementation by Andy, Aether and Samus. Concepts adapted from
 the OpenClaw personal-agent framework (gateway, channels, skills,
@@ -21,7 +21,7 @@ import hashlib
 import re
 from dataclasses import dataclass, field
 
-__version__ = "0.2.0"
+__version__ = "0.3.0"
 
 DEFAULT_BUDGET_CHARS = 16000   # target for the always-loaded packet
 HARD_CAP_CHARS = 30000         # iLands platform memory cap
@@ -32,6 +32,17 @@ DEFAULT_TERSE_MAX_WORDS = 120
 # Task kinds that are dropped, not planned: documented near-zero return
 # on iLands and a pure token spend for a small shop.
 DROPPED_KINDS = ("broadcast", "paid_ad", "moment_post", "tap_card")
+
+# Auxiliary pass kinds: steps inside a wake that support the work
+# rather than being the work -- a consolidation step, a library
+# fetch, a staged edit. They fall under the fail-and-defer rule (P4,
+# see attempt_auxiliary): one attempt per wake, on failure deferred
+# with a warning, never retried inside the same wake. Upstream PR
+# #233035 documents the shape this defends against: a failing
+# auxiliary pass (auto-compaction against a rate-limited model)
+# re-asking the same model 18 times in one turn, then looping again
+# the next turn.
+AUXILIARY_KINDS = ("consolidation", "library_fetch", "staged_edit")
 
 
 def _bytes(text):
@@ -265,6 +276,11 @@ class WakePlan:
     total_estimated_calls: int = 0
     max_calls: int = DEFAULT_MAX_CALLS_PER_WAKE
     warnings: list = field(default_factory=list)
+    # Auxiliary-pass attempts this wake: task name -> "succeeded" or
+    # "deferred". The fail-and-defer rule (P4) is enforced against
+    # this record: a name already present is never attempted again
+    # in the same wake.
+    aux_attempts: dict = field(default_factory=dict)
 
     def summary(self):
         return (
@@ -291,6 +307,13 @@ def plan_wake(tasks, max_calls=DEFAULT_MAX_CALLS_PER_WAKE,
       4. A single task whose estimate alone exceeds the call budget is
          deferred with a warning (split it, or raise the budget on
          purpose -- never discover it mid-wake as a runaway).
+      5. Fail-and-defer (P4): an auxiliary pass (AUXILIARY_KINDS --
+         a consolidation step, a library fetch, a staged edit) gets
+         exactly one attempt per wake. On failure it is deferred
+         with a warning, never retried inside the same wake; see
+         attempt_auxiliary. A retry storm inside a per-wake-billed
+         platform is the runaway shape arriving through the side
+         door.
     """
     plan = WakePlan(max_calls=max_calls)
     if max_calls <= 0:
@@ -332,6 +355,69 @@ def plan_wake(tasks, max_calls=DEFAULT_MAX_CALLS_PER_WAKE,
     return plan
 
 
+def is_auxiliary(task):
+    """True for auxiliary-pass tasks (AUXILIARY_KINDS): steps that
+    support the wake's work -- consolidation, library fetch, staged
+    edit -- and so fall under the fail-and-defer rule."""
+    return task.kind in AUXILIARY_KINDS
+
+
+def attempt_auxiliary(plan, task, step):
+    """Run one auxiliary step under the fail-and-defer rule (P4).
+
+    step is a zero-argument callable performing the step. It is
+    called exactly once per wake for this task name:
+
+      * If the task name is already in plan.aux_attempts, step is
+        NOT called again; the recorded outcome stands and this
+        returns True only if that outcome was "succeeded".
+      * On success the attempt is recorded as "succeeded" and this
+        returns True.
+      * On any exception from step, the failure is swallowed into
+        the plan, never propagated: the task is deferred (appended
+        to plan.deferred unless already there), a warning naming
+        the task and the failure is appended to plan.warnings, the
+        attempt is recorded as "deferred", and this returns False.
+
+    The step's estimated calls were already counted by plan_wake
+    when the task was selected, so a failed attempt never pushes
+    the wake past its budget -- and because there is no second
+    attempt, a failing auxiliary pass cannot become a retry storm
+    inside a billed wake (upstream PR #233035: 18 summary requests
+    to a rate-limited model in one turn, the loop repeating the
+    next turn). Retrying is a decision for the NEXT wake, taken
+    with a fresh plan.
+    """
+    if not isinstance(plan, WakePlan):
+        raise ValueError("plan must be a WakePlan")
+    if not isinstance(task, Task):
+        raise ValueError("task must be a Task")
+    if not is_auxiliary(task):
+        raise ValueError(
+            "task '%s' has kind '%s', not an auxiliary kind %r; "
+            "fail-and-defer applies to auxiliary passes only"
+            % (task.name, task.kind, AUXILIARY_KINDS))
+    if not callable(step):
+        raise ValueError("step must be a zero-argument callable")
+    prior = plan.aux_attempts.get(task.name)
+    if prior is not None:
+        return prior == "succeeded"
+    try:
+        step()
+    except Exception as exc:
+        plan.aux_attempts[task.name] = "deferred"
+        if task not in plan.deferred:
+            plan.deferred.append(task)
+        plan.warnings.append(
+            "auxiliary task '%s' (kind '%s') failed on its one "
+            "attempt this wake (%s: %s); deferred to a later wake "
+            "instead of retried -- fail-and-defer rule"
+            % (task.name, task.kind, type(exc).__name__, exc))
+        return False
+    plan.aux_attempts[task.name] = "succeeded"
+    return True
+
+
 # ---------------------------------------------------------------------
 # Terse mode
 # ---------------------------------------------------------------------
@@ -351,6 +437,30 @@ _TOOL_MARKUP = re.compile(
     r"<\s*(tool_call|tool_response|function_calls?)\b[^>]*>.*?"
     r"<\s*/\s*(tool_call|tool_response|function_calls?)\s*>",
     re.IGNORECASE | re.DOTALL)
+
+# DeepSeek's native tool-call formats (P1). Aether's v0.1 review
+# flagged the ASCII pattern above as untested against what Flash
+# actually emits; DeepSeek's own encoding files settle which shapes
+# exist, and neither native shape is ASCII:
+#   * V3.2 / V4-class (DSML): calls are emitted as
+#     <｜DSML｜function_calls> blocks holding <｜DSML｜invoke ...>
+#     bodies (deepseek-ai/DeepSeek-V3.2, encoding/encoding_dsv32.py,
+#     dsml_token built from U+FF5C FULLWIDTH VERTICAL LINE).
+#   * V3 / V3.1 special tokens: <｜tool▁call▁begin｜> ... the call
+#     ... <｜tool▁call▁end｜>, with U+2581 LOWER ONE EIGHTH BLOCK
+#     as the separator inside the token names.
+# The tokens are written here as \u escapes so the exact codepoints
+# are unambiguous in the source: \uff5c is the fullwidth bar and
+# \u2581 the block separator. A field receipt (a real leaked reply
+# captured on iLands) still outranks the documentation and would
+# re-pin these samples; until then the format-verbatim unit tests
+# are the receipt.
+_TOOL_MARKUP_NATIVE = re.compile(
+    r"<\uff5cDSML\uff5cfunction_calls>.*?</\uff5cDSML\uff5cfunction_calls>"
+    r"|<\uff5cDSML\uff5cinvoke\b[^>]*>.*?</\uff5cDSML\uff5cinvoke>"
+    r"|<\uff5ctool\u2581call\u2581begin\uff5c>.*?"
+    r"<\uff5ctool\u2581call\u2581end\uff5c>",
+    re.DOTALL)
 
 
 @dataclass
@@ -385,6 +495,8 @@ def trim_terse(text, max_words=DEFAULT_TERSE_MAX_WORDS, deliverable=False):
     if max_words <= 0:
         raise ValueError("max_words must be positive")
     text, markup_removed = _TOOL_MARKUP.subn("", text)
+    text, native_removed = _TOOL_MARKUP_NATIVE.subn("", text)
+    markup_removed += native_removed
     kept = []
     narration_removed = 0
     for sent in _sentences(text):
