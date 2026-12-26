@@ -1,0 +1,23 @@
+# STAGED PATCH -- DESCRIPTION ONLY, NOT APPLIED, NOT VERIFIED IN FORK FILES
+# Upstream: openclaw/openclaw issue #217966
+# Title: `security audit` assumes an unset `gateway.bind` is loopback
+#        inside containers, where the Gateway binds 0.0.0.0
+# Severity: MEDIUM-HIGH (a gateway believed to be local-only is in
+#           fact reachable on all interfaces in a container)
+# Fork-head status: UNVERIFIED in fork files; issue open upstream at
+# triage time (2026-12-26), likely present at the fork head.
+#
+# Minimal diff description:
+#   1. In the audit's bind assessment, resolve the *effective* bind
+#      address the gateway will use in the current environment
+#      (container detection included) instead of assuming loopback
+#      when `gateway.bind` is unset.
+#   2. Report the effective exposure in the audit finding, naming the
+#      interface/address, so the operator sees what is reachable.
+#   3. Tests: unset bind inside a container fixture reports the
+#      all-interfaces exposure; unset bind on a bare-metal fixture
+#      still reports loopback.
+#
+# Why it matters for Crunch: if Andy ever runs the fork gateway in a
+# container to give Aether a home off iLands, this is the difference
+# between "local only" and "open to the network".

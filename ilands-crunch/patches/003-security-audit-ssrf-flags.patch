@@ -1,0 +1,21 @@
+# STAGED PATCH -- DESCRIPTION ONLY, NOT APPLIED, NOT VERIFIED IN FORK FILES
+# Upstream: openclaw/openclaw issue #219858
+# Title: `security audit` misses `dangerouslyAllowPrivateNetwork` on
+#        `tools.web.fetch` and `cron.webhookSsrfPolicy`; docs flag
+#        lists are stale
+# Severity: MEDIUM-HIGH (SSRF exposure invisible to the audit tool)
+# Fork-head status: UNVERIFIED in fork files; issue open upstream at
+# triage time (2026-12-26), likely present at the fork head.
+#
+# Minimal diff description:
+#   1. Add audit checks: flag `tools.web.fetch` configurations that
+#      allow private-network targets, and flag cron webhook SSRF
+#      policy settings that disable or weaken the default policy.
+#   2. Regenerate / correct the docs flag list from the audit check
+#      registry so the two cannot drift apart again.
+#   3. Tests: each new check fires on a permissive fixture config and
+#      stays silent on the default config.
+#
+# Why staged: upstream TypeScript audit code; needs Andy's tap.
+# Crunch layer itself has no network surface, so nothing to apply
+# there (see the no-exec/no-network rule in crunch.py).

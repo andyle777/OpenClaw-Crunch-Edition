@@ -1,0 +1,23 @@
+# STAGED ACTION -- DESCRIPTION ONLY, NOT APPLIED, NOT VERIFIED
+# Upstream: openclaw/openclaw issue #233051
+# Title: Security: stable and beta installs retain 25 npm audit
+#        findings including runtime parser paths
+# Severity: MEDIUM (dependency vulnerabilities; the count and the
+#           affected paths are upstream's report, not re-measured here)
+# Fork-head status: UNVERIFIED -- no `npm audit` was run against a
+# fork checkout in this v0.1 pass.
+#
+# Staged action description (this is a dependency action, not a
+# hand-written diff):
+#   1. In a fork checkout: run the package manager's audit, record the
+#      finding count with its date and lockfile hash as the baseline.
+#   2. Apply the upstream dependency updates that clear the findings
+#      on runtime/parser paths first; treat dev-only findings as
+#      lower priority and say so in the commit.
+#   3. Re-run the fork's test suite; do not merge on audit-green alone.
+#   4. Re-run audit and record the new count next to the baseline:
+#      a count with a unit, a denominator (total dependencies) and a
+#      date, or it does not count.
+#
+# Why staged: it changes the fork's lockfile -- exactly the kind of
+# change that waits for Andy's tap and a full-suite run.

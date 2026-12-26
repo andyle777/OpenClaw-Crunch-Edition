@@ -1,0 +1,25 @@
+# STAGED PATCH -- DESCRIPTION ONLY, NOT APPLIED, NOT VERIFIED IN FORK FILES
+# Upstream: openclaw/openclaw issue #221870
+# Title: Compaction starts an MCP server that `tools.deny` excludes;
+#        `openclaw agent exec` ignores legacy `tools.exec.security`/`ask`
+# Severity: HIGH (policy bypass: a denied tool becomes reachable
+#           through a compaction path)
+# Fork-head status: UNVERIFIED in fork files; issue open upstream at
+# triage time (2026-12-26), fork head dated 2026-12-26, likely present.
+#
+# Minimal diff description:
+#   1. Wherever a compaction / context-engine session constructs its
+#      tool or MCP server set, filter that set through the same
+#      tools.deny resolution used by a normal agent turn -- one shared
+#      resolver, no second list to drift.
+#   2. In the `agent exec` path, resolve the legacy
+#      `tools.exec.security` / `ask` settings through the same policy
+#      resolver instead of ignoring them.
+#   3. Tests: a server named in tools.deny is not started during
+#      compaction; exec with legacy ask=always prompts/denies as the
+#      legacy setting requires.
+#
+# Crunch-layer counterpart (already applied in crunch.py): the wake
+# planner applies its dropped-kinds policy to every wake, including
+# consolidation wakes -- see test_deny_policy_holds_for_
+# consolidation_tasks in test_crunch.py.
