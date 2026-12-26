@@ -96,6 +96,14 @@ class TestTraceMining(unittest.TestCase):
         with self.assertRaises(ValueError):
             WakeTrace("lean", entries=[], max_calls=0)
 
+    def test_specifics_missing_must_be_list_of_strings(self):
+        # C-4 regression: a plain string must not become a list
+        # of single characters downstream.
+        with self.assertRaises(ValueError):
+            WakeTrace("lean", entries=[], specifics_missing="paid 800")
+        with self.assertRaises(ValueError):
+            WakeTrace("lean", entries=[], specifics_missing=[123])
+
 
 class TestAuthorship(unittest.TestCase):
     def test_threshold_respected(self):
@@ -145,6 +153,17 @@ class TestAuthorship(unittest.TestCase):
                       text)
         self.assertIn("denominator: 3 traces", text)
 
+    def test_candidate_preserves_deliverable(self):
+        # C-3 regression: authored candidates must copy
+        # Task.deliverable from the source trace's tasks.
+        trace = WakeTrace("research", entries=[
+            TraceTask(Task("runaway research loop", "web",
+                           estimated_calls=1618, deliverable=True),
+                      "selected")])
+        candidates = author_eval_cases([trace, trace])
+        self.assertEqual(len(candidates), 1)
+        self.assertTrue(candidates[0].tasks[0].deliverable)
+
     def test_min_occurrences_validated(self):
         with self.assertRaises(ValueError):
             author_eval_cases([_runaway_trace()], min_occurrences=0)
@@ -183,6 +202,38 @@ class TestRegressionGate(unittest.TestCase):
         self.assertFalse(verdict.accepted)
         self.assertEqual(verdict.holdout_regressions, ["sealed-1"])
         self.assertEqual(verdict.holdout_cases, 1)
+
+    def test_holdout_half_supplied_raises(self):
+        # C-1 regression: exactly one held-out side supplied is
+        # a wiring mistake, not "no held-out run".
+        base = [_result("a", "completed")]
+        with self.assertRaises(ValueError):
+            regression_gate(base, list(base),
+                            holdout_baseline_results=list(base))
+        with self.assertRaises(ValueError):
+            regression_gate(base, list(base),
+                            holdout_candidate_results=list(base))
+
+    def test_unknown_outcome_raises_named_value_error(self):
+        # C-2 regression: a typo'd outcome must fail closed with
+        # a ValueError naming the case and the bad outcome, not
+        # abort with a KeyError.
+        base = [_result("a", "completed")]
+        cand = [_result("a", "complete")]
+        with self.assertRaises(ValueError) as ctx:
+            regression_gate(base, cand)
+        self.assertIn("a", str(ctx.exception))
+        self.assertIn("complete", str(ctx.exception))
+
+    def test_duplicate_case_names_raise(self):
+        # C-5 regression: duplicate names within one run must
+        # not silently overwrite each other in _compare.
+        dup = [_result("a", "completed"), _result("a", "failed")]
+        ok = [_result("a", "completed")]
+        with self.assertRaises(ValueError):
+            regression_gate(dup, ok)
+        with self.assertRaises(ValueError):
+            regression_gate(ok, dup)
 
     def test_unmatched_cases_are_set_changes_not_outcomes(self):
         base = [_result("a", "completed")]

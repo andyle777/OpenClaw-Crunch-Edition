@@ -55,7 +55,7 @@ is in `ADAPTATION.md`.
 | `wakerecord.py` | CR-1 measurement instrument (v0.3.0): frozen wake-task regression set + tokens-per-completed-task ledger with median/P90 tail reporting, consolidation wake pricing, and the P4 failure-injection set. Developer-side only -- never shipped in the packet, never installed into iLands |
 | `test_wakerecord.py` | 26 stdlib `unittest` tests for the CR-1 instrument |
 | `traceeval.py` | CR-2 harness-optimization loop (built locally, 26 Dec 2026): mines recorded wake traces for recurring failure patterns, authors candidate eval cases from them (proposals only -- never edits the frozen set), and gates proposed changes on the sealed held-out subset. Developer-side only -- never shipped in the packet, never installed into iLands |
-| `test_traceeval.py` | 17 stdlib `unittest` tests for the CR-2 loop |
+| `test_traceeval.py` | 22 stdlib `unittest` tests for the CR-2 loop |
 | `demo.py` | A runnable demo: a 21,147-char sample packet crunched to 8,380 chars with specifics preserved |
 | `ADAPTATION.md` | OpenClaw concept -> Crunch equivalent -> what was dropped and why |
 | `TRIAGE.md` | Upstream issue/PR triage (2026-12-26): what was applied, staged or skipped, and why |
@@ -195,7 +195,7 @@ the context-collapse failure mode the research documents
 
 ```bash
 cd ilands-crunch
-python3 -m unittest -v     # 78 tests (35 crunch + 26 wakerecord + 17 CR-2 traceeval)
+python3 -m unittest -v     # 83 tests (35 crunch + 26 wakerecord + 22 CR-2 traceeval)
 python3 demo.py            # sample packet 21,147 -> 8,380 chars
 python3 wakerecord.py      # CR-1 baseline: frozen set graded, ledger empty until real wakes are recorded
 python3 traceeval.py       # CR-2 demo: mines three sample traces, authors candidate eval cases

@@ -121,6 +121,12 @@ class WakeTrace:
                 or isinstance(self.max_calls, bool)
                 or self.max_calls <= 0):
             raise ValueError("max_calls must be a positive int")
+        if not isinstance(self.specifics_missing, (list, tuple)):
+            raise ValueError("specifics_missing must be a list of strings")
+        for specific in self.specifics_missing:
+            if not isinstance(specific, str):
+                raise ValueError("specifics_missing must be a list "
+                                 "of strings")
 
 
 def trace_patterns(trace):
@@ -209,7 +215,9 @@ def author_eval_cases(traces, min_occurrences=2):
         source = traces[finding.first_trace_index]
         tasks = [Task(e.task.name, e.task.target,
                       estimated_calls=e.task.estimated_calls,
-                      kind=e.task.kind) for e in source.entries]
+                      kind=e.task.kind,
+                      deliverable=e.task.deliverable)
+                 for e in source.entries]
         candidates.append(FrozenCase(
             name="trace-%s-%d" % (finding.pattern,
                                   finding.first_trace_index),
@@ -280,8 +288,22 @@ def _compare(baseline_results, candidate_results):
     runs, matched by case name. A case present on only one side is
     not compared -- it is a set change, not an outcome change, and
     the gate does not grade set changes."""
-    base = dict((r.case_name, r.outcome) for r in baseline_results)
-    cand = dict((r.case_name, r.outcome) for r in candidate_results)
+    def outcome_map(results):
+        mapped = {}
+        for r in results:
+            if r.case_name in mapped:
+                raise ValueError("duplicate case name %r in a single "
+                                 "run's results" % (r.case_name,))
+            if r.outcome not in _OUTCOME_RANK:
+                raise ValueError("unknown outcome %r for case %r: "
+                                 "must be one of %r"
+                                 % (r.outcome, r.case_name,
+                                    tuple(_OUTCOME_RANK)))
+            mapped[r.case_name] = r.outcome
+        return mapped
+
+    base = outcome_map(baseline_results)
+    cand = outcome_map(candidate_results)
     regressions, improvements, compared = [], [], 0
     for name in sorted(set(base) & set(cand)):
         compared += 1
@@ -302,6 +324,11 @@ def regression_gate(baseline_results, candidate_results,
     verdict counts (0 held-out cases compared) rather than
     silently claiming the check ran.
     """
+    if ((holdout_baseline_results is None)
+            != (holdout_candidate_results is None)):
+        raise ValueError("holdout_baseline_results and "
+                         "holdout_candidate_results must be supplied "
+                         "together, or neither")
     dev_reg, dev_imp, dev_n = _compare(baseline_results,
                                        candidate_results)
     hold_reg, hold_imp, hold_n = [], [], 0
