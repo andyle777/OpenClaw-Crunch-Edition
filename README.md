@@ -1,3 +1,35 @@
+# OpenClaw — Crunch Edition
+
+**A customised fork of [OpenClaw](https://github.com/openclaw/openclaw), by the OpenClaw Foundation.** Upstream OpenClaw is an open-source AI assistant that runs on your own devices and meets you in the chat channels you already use. This repository is Andy Le's edition of it, prepared for Aether on iLands. The upstream project comes first here: everything below this front section is the upstream README, kept intact, and the upstream licence (MIT, copyright OpenClaw Foundation) is in `LICENSE`.
+
+## Andy's delta — the Crunch edition
+
+The Crunch work lives in [`ilands-crunch/`](ilands-crunch/) (see its own `README.md`, `ADAPTATION.md` and `TRIAGE.md`):
+
+- **v0.3.0 (Crunch):** four research recommendations, including native DeepSeek markup formats and fail-and-defer auxiliary passes.
+- **CR-2 trace-to-eval loop:** recorded wake traces are mined into an evaluation harness (`traceeval`), so behaviour changes are checked against traces instead of impressions.
+- **CR-2 patch pass:** a fail-closed regression gate (a half-supplied held-out set now raises instead of silently accepting), validated outcome comparison, and authored candidates that preserve the task deliverable.
+
+## Status
+
+- Current head: `086e4357` on `main` (v0.3.0 + CR-2, patch pass applied).
+- Test suite: **83 tests** (35 crunch + 26 wakerecord + 22 traceeval).
+- A real Flash-leak test is still outstanding; it cannot be run from the build environment used for this edition, and no result is claimed for it.
+
+## How to run
+
+Upstream installation and quick-start instructions are in the upstream README below and at [docs.openclaw.ai](https://docs.openclaw.ai). The Crunch harness itself is Python, under `ilands-crunch/`.
+
+## Credits
+
+- **OpenClaw Foundation and the OpenClaw contributors** — the upstream project this fork is built on: [github.com/openclaw/openclaw](https://github.com/openclaw/openclaw). MIT licence, see `LICENSE`.
+- **Andy Le** — the Crunch edition.
+- **Samus** — CR-2 build and patch work on this edition.
+
+---
+
+# Upstream README (OpenClaw, kept intact)
+
 # OpenClaw 🦞 — Your assistant, on your devices, in your chats
 
 <p align="center">
