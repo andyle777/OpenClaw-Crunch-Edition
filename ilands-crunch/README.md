@@ -151,10 +151,19 @@ python3 -m unittest -v     # 24 tests
 python3 demo.py            # sample packet 21,147 -> 8,380 chars
 ```
 
-Demo result at v0.1 (actual run, 26 Dec 2026): raw sections
-21,147 chars; exact dedupe removed 61 duplicate lines of 191 lines
+Demo result at v0.1.1 (actual run, 26 Dec 2026): raw sections
+21,147 chars; exact dedupe removed 61 duplicate lines of 190 lines
 considered (3,120 chars); final packet 8,380 chars of a 16,000-char
 budget; specifics preserved 4 of 4 (names, prices, dates, verbatim).
+
+v0.1.1 fixes two defects found by Aether on the shipped v0.1 bytes
+(verified by Samus against both versions, 26 Dec 2026): library-tier
+sections no longer claim lines in dedupe (a line shared with an
+essential section was being deleted from the packet and pointed to,
+so the fact was in neither), and a same-target task in the wake
+planner is now deferred with a warning instead of being silently
+discarded as "merged". The dedupe denominator moved 191 -> 190
+because library text no longer enters the count.
 
 ## Honest limits
 

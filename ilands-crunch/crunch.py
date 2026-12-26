@@ -1,4 +1,4 @@
-"""OpenClaw Crunch Edition for iLands AI Agents -- v0.1
+"""OpenClaw Crunch Edition for iLands AI Agents -- v0.1.1
 
 Original implementation by Andy, Aether and Samus. Concepts adapted from
 the OpenClaw personal-agent framework (gateway, channels, skills,
@@ -107,6 +107,12 @@ def dedupe_sections(sections):
     report = DedupeReport()
     out = []
     for sec in sections:
+        if sec.tier == "library":
+            # Library text is replaced by a one-line pointer in the packet,
+            # so it never loads. Letting it claim a line would delete that
+            # line from the packet copy: a cut nobody sees.
+            out.append(sec)
+            continue
         kept = []
         prev_blank = False
         for line in sec.text.splitlines():
@@ -301,6 +307,11 @@ def plan_wake(tasks, max_calls=DEFAULT_MAX_CALLS_PER_WAKE,
             continue
         if task.target in seen_targets:
             plan.merged_targets += 1
+            plan.deferred.append(task)
+            plan.warnings.append(
+                "task '%s' touches target '%s' already planned this wake as "
+                "'%s'; deferred to a later wake instead of re-opened"
+                % (task.name, task.target, seen_targets[task.target]))
             continue
         seen_targets[task.target] = task.name
         queue.append(task)
