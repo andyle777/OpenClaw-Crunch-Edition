@@ -12,7 +12,7 @@ The Crunch work lives in [`ilands-crunch/`](ilands-crunch/) (see its own `README
 
 ## Status
 
-- Current head: `086e4357` on `main` (v0.3.0 + CR-2, patch pass applied).
+- Code baseline: `086e4357` on `main` (v0.3.0 + CR-2 patch pass); `cc12eef8` is the documentation follow-up. Recorded suite: 83 tests, including the five CR-2 regression cases. The gated developer-side trace-to-eval loop is not part of Aether's shipped packet.
 - Test suite: **83 tests** (35 crunch + 26 wakerecord + 22 traceeval).
 - A real Flash-leak test is still outstanding; it cannot be run from the build environment used for this edition, and no result is claimed for it.
 
